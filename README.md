@@ -1,0 +1,112 @@
+# CasterX
+
+CasterX is a Kotlin Android app for selecting downloaded lecture videos and casting them to Google Cast devices over the phone's local Wi-Fi network.
+
+## Requirements
+
+- Android Studio with Android SDK Platform 36 installed
+- JDK 17
+
+The minimum Android version is API 24 (Android 7.0), required by the current Google Cast Android Sender SDK. This excludes Android 6.0 devices.
+
+## Open and build
+
+1. Open this folder in Android Studio.
+2. Allow Gradle to sync and install Android SDK Platform 36 if prompted.
+3. Run the `app` configuration on an Android phone or emulator.
+
+To build a debug APK from a terminal:
+
+```powershell
+.\gradlew.bat assembleDebug
+```
+
+The APK is written to `app\build\outputs\apk\debug\app-debug.apk`.
+
+## Selecting a lecture
+
+Select Lecture opens Android's document picker for `video/*` files. The app stores the selected content URI in ViewModel state, attempts to persist its read grant, and uses `ContentResolver` to read the display name, size, and MIME type. Duration is shown when Android's media metadata retriever can read it. Missing provider metadata is shown as unavailable; the video itself is never copied into memory or converted to a filesystem path.
+
+Select Another Lecture replaces the current selection after the new file is validated. Clear selection removes the current URI from the screen and releases its persisted read grant. Cancelling the picker leaves the selection unchanged. Unsupported, missing, or inaccessible files display an error. The app does not request broad storage permissions.
+
+The project uses Gradle Kotlin DSL, Jetpack Compose, Material 3, a lightweight ViewModel, a content-URI repository, a small embedded HTTP server, and the Google Cast Android Sender SDK. There is no backend, database, account system, custom receiver, or transcoding.
+
+## Local Wi-Fi streaming
+
+The local server starts only when **Cast Lecture** is tapped for a selected video and an active Cast session. CasterX binds to the phone's current Wi-Fi IPv4 address (not all network interfaces) and uses the runtime URL, such as `http://192.168.1.24:8765/video`. The default port is 8765 and is configurable through the `StreamingManager` constructor. **Copy URL** is available while streaming for troubleshooting on a device on the same Wi-Fi network. Disconnecting the Cast session, clearing the selection, or replacing the selected video stops the server. A Wi-Fi address change restarts it and reloads the URL on the active Cast session.
+
+The endpoint serves only `/video` and supports `GET`, `HEAD`, and single byte ranges (`bytes=0-1023`, `bytes=1024-`, and `bytes=-1024`). Valid ranges return `206 Partial Content`; invalid or unsatisfiable ranges return `416 Range Not Satisfiable`. Responses include `Accept-Ranges`, `Content-Type`, `Content-Length`, and, for partial responses, `Content-Range`.
+
+The server opens the selected content URI through `ContentResolver`. Seekable descriptors are read directly at the requested offset. If a provider supplies a non-seekable descriptor, CasterX streams it into a temporary disk cache using a fixed-size buffer before the server reports itself running, then serves ranges from that file; the cache is deleted when the server stops and stale CasterX cache files are removed when the app next starts. The video is never buffered in full in app memory.
+
+### Network and privacy limitations
+
+- The phone and receiving device must be on the same reachable Wi-Fi network. Guest-network or router client isolation can prevent access.
+- Wi-Fi disconnection stops the server; a changed Wi-Fi address causes it to bind again and publish an updated URL. Mobile data is not used as a substitute.
+- The endpoint has no authentication or HTTPS. Any device that can reach the phone on that Wi-Fi can request the selected video. Use only a trusted network and stop the server when finished.
+- The server binds to a private Wi-Fi address and does not provide an internet relay. Router port forwarding could still expose a LAN device; do not configure port forwarding for CasterX.
+- A non-seekable provider requires a full disk-backed copy before the server can start. This can delay startup and requires enough free cache space; the original video remains untouched.
+- Android may revoke a provider's URI grant or the file may be removed. In that case the server returns `404` and the user must select the video again.
+
+### Repeatable HTTP checks
+
+Start the server in CasterX, then use its displayed URL from a device on the same Wi-Fi. In Windows PowerShell, replace the example address with the URL shown in the app:
+
+```powershell
+$url = "http://192.168.1.24:8765/video"
+curl.exe -I $url
+curl.exe -H "Range: bytes=0-1023" -o first.bin $url
+curl.exe -H "Range: bytes=1024-" -o remainder.bin $url
+curl.exe -H "Range: bytes=-1024" -o last.bin $url
+curl.exe -i -H "Range: bytes=999999999999-" $url
+```
+
+The first four commands should return `200` for HEAD and `206` for each valid range; the final command should return `416`. The range files can be compared with the same offsets in the original video. Disconnect the Cast session or clear the selected video to confirm that subsequent requests fail to connect.
+
+Instrumentation tests cover GET/HEAD, all three range forms, `416`, MIME and response headers, route isolation, stopping, a 32 MiB streamed file, non-seekable provider caching/cleanup, Wi-Fi-bound manager startup/reconnect, deleted-video errors, and the existing Phase 2 missing-document case. To run them on a connected Android device or emulator:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest
+.\gradlew.bat assembleDebug
+```
+
+To test access from a separate LAN device, start a Cast session and tap **Cast Lecture** first. Both devices must be on the same Wi-Fi and the access point must allow peer-to-peer clients. Emulator tests validate binding and HTTP behavior on the emulator's Wi-Fi address, but do not replace this physical-LAN check.
+
+To check Wi-Fi lifecycle handling manually, connect to a Cast device, select a video, and tap **Cast Lecture**. Turn Wi-Fi off and confirm the UI reports the streaming error. Turn Wi-Fi back on; CasterX should bind to the new/current Wi-Fi address and retry playback using the updated URL while the Cast session remains active.
+
+## Google Cast device connection
+
+CasterX uses Google Play services Cast Framework `22.3.1` and AndroidX MediaRouter `1.8.1`, which are compatible with the project's Kotlin 2.2, compile SDK 36, and AGP 8.13.2 toolchain. Cast Framework 23.0.0 requires Kotlin 2.4 metadata, while MediaRouter 1.9.0 requires compile SDK 37 and AGP 9.1. The receiver is Google's Default Media Receiver (`CC1AD845`). The SDK discovers devices and presents its official route chooser/control dialog through `CastButtonFactory` and `MediaRouteButton`. The Cast session is managed by `CastManager`; its listener is registered while the Activity is started and removed when it stops.
+
+The Cast button starts or ends a Cast session using Google's Default Media Receiver (`CC1AD845`). Connecting requires Google Play services and a Cast-capable receiver reachable on the same local network. If Cast initialization is unavailable, the button remains visible but disabled and the connection card explains the issue. No-device discovery displays a Wi-Fi/device availability message.
+
+## Casting a lecture
+
+Select one video, connect to Google TV / Android TV with the Cast button, then tap **Cast Lecture**. CasterX verifies that a receiver session is active, starts the local HTTP server, and loads the LAN URL on the receiver with the video's MIME type, title, buffered stream type, autoplay enabled, and position zero. The server is not started when the app opens or when a Cast session alone begins. The home screen reports loading, playing, paused, buffering, finished, and error states. The server is stopped when the Cast session ends; replacing or clearing the selected video also stops the current media and server.
+
+The sender passes the provider's video MIME type to the receiver and does not transcode. The Default Media Receiver's support depends on the container and codecs used by an individual file; a video MIME type alone does not guarantee playback. Receiver load failures display a message that the format or codec may not be supported. The phone and TV must remain on a mutually reachable Wi-Fi network during playback. A Wi-Fi address change restarts the server and reloads the media at the new URL; playback may briefly pause while the network reconnects.
+
+### Real-device manual checklist
+
+Use an Android phone and Google TV / Android TV with Cast support on the same Wi-Fi network. Ensure Google Play services is installed and updated on the phone.
+
+1. Launch CasterX and confirm the Cast icon appears.
+2. Tap it and wait for the official device chooser; confirm the Google TV appears.
+3. Select the TV. Confirm the UI shows connection progress and then `Connected to <device name>`.
+4. Tap the Cast icon again and use the official Cast controls to stop casting. Confirm the UI returns to `Not connected`.
+5. Select the TV again and confirm a new session connects.
+6. Confirm connecting does not start the local HTTP server or video playback; these begin only after tapping **Cast Lecture**.
+7. With no available receiver, open the chooser and confirm the app remains responsive and reports that no devices were found.
+8. Select an MP4, connect, and tap **Cast Lecture**. Confirm the TV loads it and playback status changes on the phone.
+9. Try a video with a different container/codec and confirm either playback or a useful receiver-format error.
+10. Disconnect while casting and confirm the server stops; reconnect and cast again.
+11. While casting, briefly disconnect/reconnect Wi-Fi and confirm the app reports the interruption and retries using the updated LAN URL.
+
+Cast state and playback instrumentation tests cover session transitions, receiver playback-state mapping, request metadata/autoplay/range URL validation, and Cast Lecture enablement conditions. No physical Google TV / Android TV was available for this implementation, so device discovery, receiver launch, actual TV playback, codec compatibility, and real-device disconnect/reconnect remain unverified manually. Automated tests do not emulate receiver playback.
+
+To run the automated tests and build:
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest
+.\gradlew.bat lintDebug assembleDebug
+```

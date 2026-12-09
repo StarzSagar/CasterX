@@ -1,0 +1,13 @@
+<resources>
+    <style name="Theme.CasterX" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#0B0D12</item>
+        <item name="colorPrimaryDark">#0B0D12</item>
+        <item name="colorAccent">#A5B4FC</item>
+        <item name="android:colorBackground">#0B0D12</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#0B0D12</item>
+        <item name="android:navigationBarColor">#0B0D12</item>
+        <item name="android:windowBackground">#0B0D12</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="com.casterx.app.data.PipeVideoProvider"
+            android:authorities="com.casterx.app.pipevideos"
+            android:exported="true" />
+    </application>
+</manifest>
