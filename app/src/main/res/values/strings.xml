@@ -1,3 +1,6 @@
 <resources>
+    <string name="app_name">CasterX</string>
     <string name="cast_receiver_application_id">CC1AD845</string>
+    <string name="casting_notification_channel_name">Casting playback</string>
+    <string name="casting_notification_channel_description">Controls for a video being cast to a TV</string>
 </resources>

@@ -245,6 +245,12 @@ class CastManager(context: Context) {
     fun hasConnectedSession(): Boolean =
         sessionManager?.currentCastSession?.isConnected == true
 
+    fun isCurrentMedia(video: SelectedVideo, contentUrl: String): Boolean {
+        val mediaInfo = remoteMediaClient?.mediaInfo ?: return false
+        return mediaInfo.contentId == contentUrl &&
+            mediaInfo.metadata?.getString(MediaMetadata.KEY_TITLE) == video.displayName
+    }
+
     fun loadVideo(video: SelectedVideo, contentUrl: String): Boolean {
         val session = sessionManager?.currentCastSession
         val client = session?.takeIf { it.isConnected }?.remoteMediaClient

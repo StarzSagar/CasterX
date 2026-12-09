@@ -3,6 +3,7 @@ agp = "8.13.2"
 kotlin = "2.2.21"
 composeBom = "2025.12.00"
 activityCompose = "1.12.1"
+androidxFragment = "1.8.9"
 lifecycle = "2.10.0"
 androidxTestJunit = "1.2.1"
 androidxTestRunner = "1.6.2"
@@ -11,6 +12,7 @@ androidxMediaRouter = "1.8.1"
 
 [libraries]
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "androidxFragment" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }

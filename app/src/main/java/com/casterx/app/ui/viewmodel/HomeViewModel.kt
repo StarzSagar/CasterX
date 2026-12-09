@@ -1,23 +1,26 @@
 package com.casterx.app.ui.viewmodel
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.mediarouter.app.MediaRouteButton
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.casterx.app.CasterXApplication
 import com.casterx.app.data.UnsupportedVideoTypeException
-import com.casterx.app.data.VideoRepository
 import com.casterx.app.domain.SelectedVideo
-import com.casterx.app.services.CastManager
 import com.casterx.app.services.CastConnectionStatus
+import com.casterx.app.services.CastManager
 import com.casterx.app.services.CastPlaybackStatus
 import com.casterx.app.services.CastPlaybackUiState
-import com.casterx.app.services.shouldOpenRemoteControls
 import com.casterx.app.services.CastUiState
-import com.casterx.app.services.StreamingManager
+import com.casterx.app.services.StreamingForegroundService
 import com.casterx.app.services.StreamingStatus
 import com.casterx.app.services.StreamingUiState
+import com.casterx.app.services.shouldOpenRemoteControls
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -45,12 +48,9 @@ data class HomeUiState(
 )
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
-    private val videoRepository = VideoRepository(
-        context = application,
-        contentResolver = application.contentResolver,
-    )
-    private val streamingManager = StreamingManager(application, videoRepository)
-    private val castManager = CastManager(application)
+    private val casterXApplication = application as CasterXApplication
+    private val videoRepository = casterXApplication.videoRepository
+    private val castManager: CastManager = casterXApplication.castManager
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
@@ -60,14 +60,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var castRequestJob: Job? = null
     private var selectionRequestId = 0
     private var pendingUri: Uri? = null
-    private var lastLoadedVideoUri: Uri? = null
-    private var lastLoadedStreamUrl: String? = null
+    private var explicitlyReturnedHome = false
 
     init {
         viewModelScope.launch {
             var previousStatus = _uiState.value.castState.status
             castManager.state.collect { castState ->
                 _uiState.update { it.copy(castState = castState) }
+                restoreRemoteControlsIfNeeded()
                 if (previousStatus in ACTIVE_CAST_STATUSES &&
                     castState.status in DISCONNECTED_CAST_STATUSES
                 ) {
@@ -77,24 +77,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            streamingManager.state.collect { streamingState ->
+            StreamingForegroundService.state.collect { streamingState ->
                 _uiState.update { it.copy(streamingState = streamingState) }
-                val loadedVideoUri = lastLoadedVideoUri
-                val loadedUrl = lastLoadedStreamUrl
-                val selectedVideo = _uiState.value.selectedVideo
-                if (streamingState.status == StreamingStatus.RUNNING &&
-                    streamingState.url != null &&
-                    loadedUrl != null &&
-                    streamingState.url != loadedUrl &&
-                    loadedVideoUri != null &&
-                    selectedVideo?.uri == loadedVideoUri &&
-                    castManager.hasConnectedSession()
-                ) {
-                    val reloaded = castManager.loadVideo(selectedVideo, streamingState.url)
-                    if (reloaded) {
-                        lastLoadedStreamUrl = streamingState.url
-                    }
-                }
+                restoreRemoteControlsIfNeeded()
             }
         }
         viewModelScope.launch {
@@ -117,6 +102,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 previousPlaybackStatus = playbackState.status
+                restoreRemoteControlsIfNeeded()
             }
         }
     }
@@ -156,7 +142,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 pendingUri = null
-                streamingManager.onSelectedVideoChanged(selectedVideo)
                 if (previousUri != null && previousUri != uri) {
                     viewModelScope.launch(Dispatchers.IO) {
                         videoRepository.releasePersistedPermission(previousUri)
@@ -195,7 +180,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSelection() {
         stopCurrentCasting()
-        streamingManager.onSelectedVideoChanged(null)
         selectionRequestId++
         selectionJob?.cancel()
         selectionJob = null
@@ -221,6 +205,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun castLecture() {
         if (castRequestJob?.isActive == true) return
         val video = _uiState.value.selectedVideo ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            getApplication<Application>().checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onNotificationPermissionDenied()
+            return
+        }
         if (!castManager.hasConnectedSession()) {
             _uiState.update {
                 it.copy(castRequestError = "Connect to a Cast device before casting a lecture.")
@@ -232,15 +224,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(isCastRequestInProgress = true, castRequestError = null)
             }
+            explicitlyReturnedHome = false
             try {
-                val current = streamingManager.state.value
-                val serverAlreadyReady = current.status == StreamingStatus.RUNNING &&
-                    current.videoUri == video.uri &&
-                    current.url != null
-                if (!serverAlreadyReady) {
-                    streamingManager.start(video)
+                if (!StreamingForegroundService.start(getApplication(), video)) {
+                    _uiState.update {
+                        it.copy(
+                            castRequestError = StreamingForegroundService.state.value.error
+                                ?: "Background casting couldn't start. Try again.",
+                        )
+                    }
+                    return@launch
                 }
-                val streamingState = streamingManager.state.first {
+                val streamingState = StreamingForegroundService.state.first {
                     it.status != StreamingStatus.STARTING
                 }
                 if (streamingState.status != StreamingStatus.RUNNING ||
@@ -259,10 +254,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(castRequestError = "The Cast connection ended before playback could start.")
                     }
                     return@launch
-                }
-                if (castManager.loadVideo(video, streamingState.url)) {
-                    lastLoadedVideoUri = video.uri
-                    lastLoadedStreamUrl = streamingState.url
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -294,7 +285,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun returnToHome() {
+        explicitlyReturnedHome = true
         _uiState.update { it.copy(showRemoteControls = false) }
+    }
+
+    fun onNotificationPermissionDenied() {
+        _uiState.update {
+            it.copy(
+                castRequestError =
+                    "Allow CasterX notifications to start background casting and show playback controls.",
+            )
+        }
     }
 
     fun toggleRemotePlayback() {
@@ -325,19 +326,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         castManager.setupCastButton(button)
     }
 
-    override fun onCleared() {
-        castManager.close()
-        streamingManager.close()
-        super.onCleared()
-    }
-
     private fun stopCurrentCasting() {
         castRequestJob?.cancel()
         castRequestJob = null
         castManager.stopCurrentMedia()
-        streamingManager.stop()
-        lastLoadedVideoUri = null
-        lastLoadedStreamUrl = null
+        StreamingForegroundService.stop(getApplication())
         _uiState.update {
             it.copy(
                 showRemoteControls = false,
@@ -350,15 +343,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopCastingResources() {
         castRequestJob?.cancel()
         castRequestJob = null
-        streamingManager.stop()
-        lastLoadedVideoUri = null
-        lastLoadedStreamUrl = null
+        StreamingForegroundService.stop(getApplication())
         _uiState.update {
             it.copy(
                 showRemoteControls = false,
                 isCastRequestInProgress = false,
                 castRequestError = null,
             )
+        }
+    }
+
+    private fun restoreRemoteControlsIfNeeded() {
+        if (explicitlyReturnedHome) return
+        val playbackStatus = castManager.playbackState.value.status
+        if (StreamingForegroundService.state.value.status == StreamingStatus.RUNNING &&
+            castManager.hasConnectedSession() &&
+            playbackStatus in ACTIVE_PLAYBACK_STATUSES
+        ) {
+            _uiState.update { it.copy(showRemoteControls = true) }
         }
     }
 
@@ -399,6 +401,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             CastConnectionStatus.NOT_CONNECTED,
             CastConnectionStatus.CONNECTION_FAILED,
             CastConnectionStatus.UNAVAILABLE,
+        )
+        val ACTIVE_PLAYBACK_STATUSES = setOf(
+            CastPlaybackStatus.PLAYING,
+            CastPlaybackStatus.PAUSED,
+            CastPlaybackStatus.BUFFERING,
         )
     }
 }

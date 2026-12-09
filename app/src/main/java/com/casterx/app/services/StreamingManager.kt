@@ -59,6 +59,9 @@ class StreamingManager(
     val state: StateFlow<StreamingUiState> = _state.asStateFlow()
     private val wifiNetworkAddresses = ConcurrentHashMap<Network, InetAddress>()
 
+    val isRequestActive: Boolean
+        get() = requested
+
     @Volatile
     private var currentServer: VideoHttpServer? = null
 
@@ -188,6 +191,9 @@ class StreamingManager(
         val video = selectedVideo
         if (video == null) {
             stopServerLocked()
+            requested = false
+            networkMonitorJob?.cancel()
+            networkMonitorJob = null
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
                 error = "Select a lecture before starting the server.",
@@ -239,6 +245,7 @@ class StreamingManager(
             )
         } catch (exception: IOException) {
             server.stop()
+            failRequest()
             Log.e(TAG, "Unable to start the local video server", exception)
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
@@ -247,6 +254,7 @@ class StreamingManager(
             )
         } catch (exception: SecurityException) {
             server.stop()
+            failRequest()
             Log.e(TAG, "Access to the selected video was denied", exception)
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
@@ -255,6 +263,7 @@ class StreamingManager(
             )
         } catch (exception: IllegalStateException) {
             server.stop()
+            failRequest()
             Log.e(TAG, "The selected video source could not be opened", exception)
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
@@ -263,6 +272,7 @@ class StreamingManager(
             )
         } catch (exception: IllegalArgumentException) {
             server.stop()
+            failRequest()
             Log.e(TAG, "The streaming server configuration is invalid", exception)
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
@@ -271,6 +281,7 @@ class StreamingManager(
             )
         } catch (exception: UnsupportedOperationException) {
             server.stop()
+            failRequest()
             Log.e(TAG, "The video provider does not support streaming", exception)
             _state.value = StreamingUiState(
                 status = StreamingStatus.ERROR,
@@ -287,6 +298,12 @@ class StreamingManager(
             currentServer = null
         }
         serverToStop?.stop()
+    }
+
+    private fun failRequest() {
+        requested = false
+        networkMonitorJob?.cancel()
+        networkMonitorJob = null
     }
 
     private fun reportVideoUnavailable(server: VideoHttpServer, video: SelectedVideo) {

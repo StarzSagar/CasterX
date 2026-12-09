@@ -1,8 +1,11 @@
 package com.casterx.app.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager as AndroidClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -61,6 +64,25 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
     ) { uri ->
         if (uri != null) {
             viewModel.selectVideo(uri)
+        }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.castLecture()
+        } else {
+            viewModel.onNotificationPermissionDenied()
+        }
+    }
+    val startCasting = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.castLecture()
         }
     }
 
@@ -166,7 +188,7 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
                 hasSelectedVideo = uiState.selectedVideo != null,
                 isRequestInProgress = uiState.isCastRequestInProgress,
                 requestError = uiState.castRequestError,
-                onCastLecture = viewModel::castLecture,
+                onCastLecture = startCasting,
             )
 
             Spacer(modifier = Modifier.height(14.dp))

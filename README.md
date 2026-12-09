@@ -125,3 +125,37 @@ The speed selector offers only `1x`, `1.25x`, `1.5x`, and `2x`. CasterX checks t
 Use the back button or Android Back to return to the home screen without stopping receiver playback. **Disconnect** ends the Cast session and returns to home; session cleanup stops the local HTTP server. If the Cast session ends externally, the app also returns home and clears remote playback state. Controls affect only the Cast receiver; the phone does not play the video locally.
 
 Remote-control instrumentation tests cover receiver status snapshots and progress/rate state reduction, play/pause command selection, seek bounds, speed-option limits and confirmation logic, and remote-screen navigation transitions. These tests exercise local state/decision logic on an emulator; they do not mock a connected Cast receiver or verify transport commands against a TV. No physical Google TV / Android TV was available, so play, pause/resume, seeking, rate acceptance, external-controller synchronization, and disconnect behavior must be checked with the real-device checklist above.
+
+## Background casting and notification controls
+
+Background casting starts only after the user taps **Cast Lecture** with a video selected and a Cast session connected. On Android 13 and newer, CasterX requests notification permission at that point; permission is required to start this feature so the user can see the persistent notification and its controls. If permission is denied, casting does not start. Enable CasterX notifications in Android Settings and try again.
+
+The local HTTP server is owned by a dedicated `mediaPlayback` foreground service. That type matches CasterX's active video-casting session: it keeps the source available while the remote receiver plays media. The service is started from the foreground user action, not when the app opens or merely connects to a TV. It owns the streaming manager and its Wi-Fi callback, so Activity backgrounding, recreation, or navigation does not stop the server. It retains the selected content URI and uses the existing disk-backed byte-range path; it does not copy the full video into memory. After a Wi-Fi address change, the service restarts the server and reloads the updated LAN URL on the active receiver.
+
+One ongoing notification is used for both the foreground-service requirement and user controls. The Cast SDK's separate media notification is disabled to avoid duplicate notifications; notification actions call the shared Cast manager and operate on the active receiver. It shows the lecture name, receiver name, playback state, Play/Pause, and **Stop Casting**. Playback changes and session reconnection update the notification. Stopping casting, ending the Cast session, or finishing the media stops the local server and removes the notification.
+
+Android may still terminate an app after a force-stop, explicit force-kill, or device-specific background restriction; CasterX does not claim to survive those conditions. A temporary Cast suspension keeps the service alive while the SDK attempts session recovery. If access to the selected document is revoked, CasterX stops serving it and reports that it must be selected again. An active notification and foreground service do not guarantee continued streaming when Wi-Fi is disabled or the network isolates the phone from the receiver.
+
+### Background-casting manual checklist
+
+On Android 13+ grant notification permission when prompted. On an Android phone and Google TV / Android TV on the same Wi-Fi:
+
+1. Select a video, connect to the TV, and tap **Cast Lecture**. Confirm the notification appears only after the cast request starts.
+2. Minimize CasterX, turn off the phone screen, and verify playback continues on the TV.
+3. Use notification **Pause** and **Play**; verify receiver playback and the notification state change.
+4. Reopen CasterX and confirm the active playback screen and receiver state are restored.
+5. Recreate the Activity (for example, rotate is unavailable due to portrait lock; use Android's app recreation tooling) and confirm playback/server remain active.
+6. Use **Stop Casting** in the notification. Confirm the receiver session ends, the server becomes unavailable, and the notification is removed.
+7. Repeat and disconnect the TV with the Cast controls; verify the service, server, and notification stop.
+8. Briefly suspend/reconnect the Cast session and verify the service remains during recovery and updates the notification.
+9. Temporarily disconnect/reconnect Wi-Fi and verify the server rebinds and playback recovers with its updated URL.
+10. Deny notification permission on Android 13+ and confirm casting is blocked with an explanation; grant permission in Settings and try again.
+
+Automated instrumentation tests cover the service's Cast-session retention decision, notification playback labels, and Play/Pause presentation. Existing streaming tests cover server shutdown and Wi-Fi restart behavior. This environment has no connected Android emulator or physical Google Cast receiver, so background/screen-off survival, notification actions, service recreation, TV playback continuity, and actual receiver reconnection are **not physically verified** here.
+
+Build and run available validation with:
+
+```powershell
+.\gradlew.bat lintDebug assembleDebug
+.\gradlew.bat connectedDebugAndroidTest
+```
