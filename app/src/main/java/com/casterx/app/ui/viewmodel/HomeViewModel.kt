@@ -17,6 +17,7 @@ import com.casterx.app.services.CastManager
 import com.casterx.app.services.CastPlaybackStatus
 import com.casterx.app.services.CastPlaybackUiState
 import com.casterx.app.services.CastUiState
+import com.casterx.app.services.LocalStreamingForegroundService
 import com.casterx.app.services.StreamingForegroundService
 import com.casterx.app.services.StreamingStatus
 import com.casterx.app.services.StreamingUiState
@@ -44,7 +45,8 @@ data class HomeUiState(
     val castRequestError: String? = null,
     val isLoadingVideo: Boolean = false,
     val selectionError: String? = null,
-    val streamingState: StreamingUiState = StreamingUiState(),
+    val castStreamingState: StreamingUiState = StreamingUiState(),
+    val localStreamingState: StreamingUiState = StreamingUiState(),
 )
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
@@ -73,13 +75,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     stopCastingResources()
                 }
+
                 previousStatus = castState.status
             }
         }
         viewModelScope.launch {
             StreamingForegroundService.state.collect { streamingState ->
-                _uiState.update { it.copy(streamingState = streamingState) }
+                _uiState.update { it.copy(castStreamingState = streamingState) }
                 restoreRemoteControlsIfNeeded()
+            }
+        }
+        viewModelScope.launch {
+            LocalStreamingForegroundService.state.collect { streamingState ->
+                _uiState.update { it.copy(localStreamingState = streamingState) }
             }
         }
         viewModelScope.launch {
@@ -133,6 +141,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val previousUri = _uiState.value.selectedVideo?.uri
                 if (previousUri != null && previousUri != uri) {
                     stopCurrentCasting()
+                    LocalStreamingForegroundService.stop(getApplication())
                 }
                 _uiState.update {
                     it.copy(
@@ -180,6 +189,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSelection() {
         stopCurrentCasting()
+        LocalStreamingForegroundService.stop(getApplication())
         selectionRequestId++
         selectionJob?.cancel()
         selectionJob = null
@@ -280,6 +290,30 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         castManager.onHostStarted()
     }
 
+    fun startLocalStreaming() {
+        val video = _uiState.value.selectedVideo ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            getApplication<Application>().checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onLocalStreamingNotificationPermissionDenied()
+            return
+        }
+        LocalStreamingForegroundService.start(getApplication(), video)
+    }
+
+    fun stopLocalStreaming() {
+        LocalStreamingForegroundService.stop(getApplication())
+    }
+
+    fun onLocalStreamingNotificationPermissionDenied() {
+        LocalStreamingForegroundService.reportStartError(
+            video = _uiState.value.selectedVideo,
+            message = "Allow CasterX notifications to start local streaming.",
+        )
+    }
+
     fun onHostStopped() {
         castManager.onHostStopped()
     }
@@ -356,7 +390,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private fun restoreRemoteControlsIfNeeded() {
         if (explicitlyReturnedHome) return
         val playbackStatus = castManager.playbackState.value.status
-        if (StreamingForegroundService.state.value.status == StreamingStatus.RUNNING &&
+        if (_uiState.value.castStreamingState.status == StreamingStatus.RUNNING &&
             castManager.hasConnectedSession() &&
             playbackStatus in ACTIVE_PLAYBACK_STATUSES
         ) {

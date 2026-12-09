@@ -3,4 +3,6 @@
     <string name="cast_receiver_application_id">CC1AD845</string>
     <string name="casting_notification_channel_name">Casting playback</string>
     <string name="casting_notification_channel_description">Controls for a video being cast to a TV</string>
+    <string name="local_streaming_notification_channel_name">Local video streaming</string>
+    <string name="local_streaming_notification_channel_description">Status and stop control for a video served on your Wi-Fi network</string>
 </resources>

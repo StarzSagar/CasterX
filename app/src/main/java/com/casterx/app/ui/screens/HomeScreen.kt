@@ -75,6 +75,15 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
             viewModel.onNotificationPermissionDenied()
         }
     }
+    val localStreamingPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.startLocalStreaming()
+        } else {
+            viewModel.onLocalStreamingNotificationPermissionDenied()
+        }
+    }
     val startCasting = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
@@ -83,6 +92,16 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             viewModel.castLecture()
+        }
+    }
+    val startLocalStreaming = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            localStreamingPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startLocalStreaming()
         }
     }
 
@@ -194,9 +213,12 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
             Spacer(modifier = Modifier.height(14.dp))
 
             StreamingCard(
-                state = uiState.streamingState,
+                state = uiState.localStreamingState,
+                hasSelectedVideo = uiState.selectedVideo != null,
+                onStartServer = startLocalStreaming,
+                onStopServer = viewModel::stopLocalStreaming,
                 onCopyUrl = {
-                    uiState.streamingState.url?.let { url ->
+                    uiState.localStreamingState.url?.let { url ->
                         val clipboardManager = context.getSystemService(
                             Context.CLIPBOARD_SERVICE,
                         ) as AndroidClipboardManager
