@@ -101,6 +101,11 @@ Use an Android phone and Google TV / Android TV with Cast support on the same Wi
 9. Try a video with a different container/codec and confirm either playback or a useful receiver-format error.
 10. Disconnect while casting and confirm the server stops; reconnect and cast again.
 11. While casting, briefly disconnect/reconnect Wi-Fi and confirm the app reports the interruption and retries using the updated LAN URL.
+12. Start a lecture and confirm the remote-control screen opens. Pause and resume from the phone and verify the TV and status update.
+13. Test both 10-second seek buttons and drag/tap the progress bar; confirm the receiver position and phone progress stay synchronized.
+14. Try `1x`, `1.25x`, `1.5x`, and `2x`. Confirm each selection only becomes active when the receiver reports it, and that an unsupported request retains the previous active speed with an explanatory message.
+15. Return home with Android Back and confirm playback continues. Reopen controls after starting another lecture.
+16. Change playback on the TV or another Cast controller and confirm status, position, and supported speed reflect the receiver. Disconnect during playback and confirm CasterX returns home and stops the server.
 
 Cast state and playback instrumentation tests cover session transitions, receiver playback-state mapping, request metadata/autoplay/range URL validation, and Cast Lecture enablement conditions. No physical Google TV / Android TV was available for this implementation, so device discovery, receiver launch, actual TV playback, codec compatibility, and real-device disconnect/reconnect remain unverified manually. Automated tests do not emulate receiver playback.
 
@@ -110,3 +115,13 @@ To run the automated tests and build:
 .\gradlew.bat connectedDebugAndroidTest
 .\gradlew.bat lintDebug assembleDebug
 ```
+
+## Remote playback controls
+
+After a video transitions from loading to active playback, CasterX opens a dedicated remote-control screen. It shows the receiver name, current lecture, actual playback state, and receiver-reported progress/duration. The large play/pause button, 10-second skip buttons, and seek bar send commands through the Cast `RemoteMediaClient`; seek commands are disabled when the receiver reports that seeking is unavailable. Progress uses the Cast SDK's progress listener and status callbacks rather than app-side polling. The seek bar is unavailable when duration is unknown.
+
+The speed selector offers only `1x`, `1.25x`, `1.5x`, and `2x`. CasterX checks the receiver's playback-rate capability, submits the request through the Cast SDK, and highlights a requested speed only after the receiver reports that rate. Rejected or unconfirmed requests retain the last receiver-confirmed speed and show an explanation. The Default Media Receiver and media formats/devices can differ in playback-rate support; speed availability is determined at runtime. CasterX never requests a rate above 2x.
+
+Use the back button or Android Back to return to the home screen without stopping receiver playback. **Disconnect** ends the Cast session and returns to home; session cleanup stops the local HTTP server. If the Cast session ends externally, the app also returns home and clears remote playback state. Controls affect only the Cast receiver; the phone does not play the video locally.
+
+Remote-control instrumentation tests cover receiver status snapshots and progress/rate state reduction, play/pause command selection, seek bounds, speed-option limits and confirmation logic, and remote-screen navigation transitions. These tests exercise local state/decision logic on an emulator; they do not mock a connected Cast receiver or verify transport commands against a TV. No physical Google TV / Android TV was available, so play, pause/resume, seeking, rate acceptance, external-controller synchronization, and disconnect behavior must be checked with the real-device checklist above.

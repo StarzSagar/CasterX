@@ -11,7 +11,9 @@ import com.casterx.app.data.VideoRepository
 import com.casterx.app.domain.SelectedVideo
 import com.casterx.app.services.CastManager
 import com.casterx.app.services.CastConnectionStatus
+import com.casterx.app.services.CastPlaybackStatus
 import com.casterx.app.services.CastPlaybackUiState
+import com.casterx.app.services.shouldOpenRemoteControls
 import com.casterx.app.services.CastUiState
 import com.casterx.app.services.StreamingManager
 import com.casterx.app.services.StreamingStatus
@@ -34,6 +36,7 @@ data class HomeUiState(
     val selectedVideo: SelectedVideo? = null,
     val castState: CastUiState = CastUiState(),
     val playbackState: CastPlaybackUiState = CastPlaybackUiState(),
+    val showRemoteControls: Boolean = false,
     val isCastRequestInProgress: Boolean = false,
     val castRequestError: String? = null,
     val isLoadingVideo: Boolean = false,
@@ -51,6 +54,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    val playbackState: StateFlow<CastPlaybackUiState> = castManager.playbackState
 
     private var selectionJob: Job? = null
     private var castRequestJob: Job? = null
@@ -94,8 +98,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var previousPlaybackStatus = _uiState.value.playbackState.status
             castManager.playbackState.collect { playbackState ->
-                _uiState.update { it.copy(playbackState = playbackState) }
+                _uiState.update { current ->
+                    val started = shouldOpenRemoteControls(
+                        previousStatus = previousPlaybackStatus,
+                        currentStatus = playbackState.status,
+                    )
+                    val summary = playbackState.copy(positionMillis = 0L, durationMillis = 0L)
+                    val summaryChanged = current.playbackState != summary
+                    if (summaryChanged || (started && !current.showRemoteControls)) {
+                        current.copy(
+                            playbackState = summary,
+                            showRemoteControls = current.showRemoteControls || started,
+                        )
+                    } else {
+                        current
+                    }
+                }
+                previousPlaybackStatus = playbackState.status
             }
         }
     }
@@ -272,6 +293,34 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         castManager.onHostStopped()
     }
 
+    fun returnToHome() {
+        _uiState.update { it.copy(showRemoteControls = false) }
+    }
+
+    fun toggleRemotePlayback() {
+        castManager.togglePlayback()
+    }
+
+    fun seekBackward() {
+        castManager.seekBackward()
+    }
+
+    fun seekForward() {
+        castManager.seekForward()
+    }
+
+    fun seekTo(positionMillis: Long) {
+        castManager.seekTo(positionMillis)
+    }
+
+    fun setPlaybackRate(rate: Double) {
+        castManager.setPlaybackRate(rate)
+    }
+
+    fun disconnectFromCast() {
+        castManager.disconnectFromCast()
+    }
+
     fun setupCastButton(button: MediaRouteButton) {
         castManager.setupCastButton(button)
     }
@@ -291,6 +340,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         lastLoadedStreamUrl = null
         _uiState.update {
             it.copy(
+                showRemoteControls = false,
                 isCastRequestInProgress = false,
                 castRequestError = null,
             )
@@ -305,6 +355,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         lastLoadedStreamUrl = null
         _uiState.update {
             it.copy(
+                showRemoteControls = false,
                 isCastRequestInProgress = false,
                 castRequestError = null,
             )

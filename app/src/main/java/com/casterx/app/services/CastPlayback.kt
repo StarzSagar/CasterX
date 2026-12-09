@@ -20,11 +20,27 @@ enum class CastPlaybackStatus {
     ERROR,
 }
 
+enum class PlaybackToggleAction {
+    PLAY,
+    PAUSE,
+}
+
+private const val RATE_CONFIRMATION_TOLERANCE = 0.01
+
 data class CastPlaybackUiState(
     val status: CastPlaybackStatus = CastPlaybackStatus.IDLE,
     val videoName: String? = null,
     val error: String? = null,
+    val commandError: String? = null,
+    val positionMillis: Long = 0L,
+    val durationMillis: Long = 0L,
+    val playbackRate: Double = 1.0,
+    val pendingPlaybackRate: Double? = null,
+    val isSeekable: Boolean = false,
+    val isCommandInProgress: Boolean = false,
 )
+
+val CAST_PLAYBACK_RATES = listOf(1.0, 1.25, 1.5, 2.0)
 
 fun isCastLectureEnabled(
     hasSelectedVideo: Boolean,
@@ -48,6 +64,69 @@ fun mapRemotePlaybackStatus(playerState: Int, idleReason: Int): CastPlaybackStat
         }
         else -> CastPlaybackStatus.IDLE
     }
+
+fun playbackToggleAction(playerState: Int): PlaybackToggleAction =
+    if (playerState == MediaStatus.PLAYER_STATE_PLAYING) {
+        PlaybackToggleAction.PAUSE
+    } else {
+        PlaybackToggleAction.PLAY
+    }
+
+fun reducePlaybackSnapshot(
+    previous: CastPlaybackUiState,
+    playerState: Int,
+    idleReason: Int,
+    positionMillis: Long,
+    durationMillis: Long,
+    playbackRate: Double,
+    isSeekable: Boolean,
+): CastPlaybackUiState {
+    val status = mapRemotePlaybackStatus(playerState, idleReason)
+    val pendingRate = previous.pendingPlaybackRate
+    val rateConfirmed = pendingRate != null &&
+        isPlaybackRateConfirmed(playbackRate, pendingRate)
+    return previous.copy(
+        status = status,
+        positionMillis = positionMillis.coerceAtLeast(0L),
+        durationMillis = durationMillis.coerceAtLeast(0L),
+        playbackRate = if (pendingRate == null || rateConfirmed) {
+            playbackRate
+        } else {
+            previous.playbackRate
+        },
+        pendingPlaybackRate = if (rateConfirmed) null else pendingRate,
+        isSeekable = isSeekable,
+        commandError = if (rateConfirmed) null else previous.commandError,
+        error = if (status == CastPlaybackStatus.ERROR) previous.error else null,
+    )
+}
+
+fun seekTarget(currentPositionMillis: Long, deltaMillis: Long, durationMillis: Long): Long {
+    val current = currentPositionMillis.coerceAtLeast(0L)
+    val target = (
+        if (deltaMillis > 0L && current > Long.MAX_VALUE - deltaMillis) Long.MAX_VALUE
+        else current + deltaMillis
+    ).coerceAtLeast(0L)
+    return if (durationMillis > 0L) target.coerceAtMost(durationMillis) else target
+}
+
+fun clampSeekPosition(positionMillis: Long, durationMillis: Long): Long =
+    positionMillis.coerceAtLeast(0L).let { position ->
+        if (durationMillis > 0L) position.coerceAtMost(durationMillis) else position
+    }
+
+fun isPlaybackRateConfirmed(actualRate: Double, requestedRate: Double): Boolean =
+    actualRate.isFinite() && kotlin.math.abs(actualRate - requestedRate) < RATE_CONFIRMATION_TOLERANCE
+
+fun shouldOpenRemoteControls(
+    previousStatus: CastPlaybackStatus,
+    currentStatus: CastPlaybackStatus,
+): Boolean =
+    previousStatus == CastPlaybackStatus.LOADING && currentStatus in setOf(
+        CastPlaybackStatus.PLAYING,
+        CastPlaybackStatus.PAUSED,
+        CastPlaybackStatus.BUFFERING,
+    )
 
 fun buildMediaLoadRequest(video: SelectedVideo, contentUrl: String): MediaLoadRequestData {
     validateCastContentUrl(contentUrl)

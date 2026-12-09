@@ -1,10 +1,14 @@
 package com.casterx.app.services
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.mediarouter.app.MediaRouteButton
 import com.casterx.app.domain.SelectedVideo
 import com.google.android.gms.cast.MediaError
+import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.CastStatusCodes
 import com.google.android.gms.cast.framework.CastButtonFactory
@@ -16,6 +20,7 @@ import com.google.android.gms.cast.framework.CastStateListener
 import com.google.android.gms.cast.framework.SessionManager
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.api.PendingResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,9 +121,13 @@ class CastManager(context: Context) {
     private var sessionManager: SessionManager? = null
     private var remoteMediaClient: RemoteMediaClient? = null
     private var mediaRequestId = 0
+    private var playbackRateRequestId = 0
+    private var playbackRateTimeout: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var hostStarted = false
     private var sessionListenerRegistered = false
     private var castStateListenerRegistered = false
+    private var progressListenerRegistered = false
     private var closed = false
 
     private val remoteMediaCallback = object : RemoteMediaClient.Callback() {
@@ -134,6 +143,14 @@ class CastManager(context: Context) {
             Log.w(TAG, "Cast receiver reported a media error: ${mediaError.reason}")
             reportPlaybackError(UNSUPPORTED_MEDIA_MESSAGE)
         }
+    }
+
+    private val progressListener = RemoteMediaClient.ProgressListener { progressMs, durationMs ->
+        val state = _playbackState.value
+        _playbackState.value = state.copy(
+            positionMillis = progressMs.coerceAtLeast(0L),
+            durationMillis = durationMs.takeIf { it > 0L } ?: state.durationMillis,
+        )
     }
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
@@ -216,11 +233,13 @@ class CastManager(context: Context) {
         if (closed) return
         hostStarted = true
         registerListenersIfReady()
+        registerProgressListener()
     }
 
     fun onHostStopped() {
         hostStarted = false
         unregisterCastStateListener()
+        unregisterProgressListener()
     }
 
     fun hasConnectedSession(): Boolean =
@@ -287,6 +306,105 @@ class CastManager(context: Context) {
             }
         }
         _playbackState.value = CastPlaybackUiState()
+    }
+
+    fun togglePlayback() {
+        val client = readyMediaClient() ?: return
+        val playerState = client.mediaStatus?.playerState ?: MediaStatus.PLAYER_STATE_UNKNOWN
+        val action = playbackToggleAction(playerState)
+        val isPlaying = action == PlaybackToggleAction.PAUSE
+        if (isPlaying &&
+            client.mediaStatus?.isMediaCommandSupported(MediaStatus.COMMAND_PAUSE) != true
+        ) {
+            reportCommandError("The receiver doesn't support pausing this video.")
+            return
+        }
+        runMediaCommand("playback", client) {
+            if (action == PlaybackToggleAction.PAUSE) client.pause() else client.play()
+        }
+    }
+
+    fun seekBackward() {
+        seekBy(-SEEK_INTERVAL_MILLIS)
+    }
+
+    fun seekForward() {
+        seekBy(SEEK_INTERVAL_MILLIS)
+    }
+
+    fun seekTo(positionMillis: Long) {
+        val client = readyMediaClient() ?: return
+        val mediaStatus = client.mediaStatus
+        if (mediaStatus?.isMediaCommandSupported(MediaStatus.COMMAND_SEEK) != true) {
+            reportCommandError("The receiver doesn't support seeking in this video.")
+            return
+        }
+        val duration = client.streamDuration.takeIf { it > 0L } ?: 0L
+        val target = clampSeekPosition(positionMillis, duration)
+        runMediaCommand("seek", client) {
+            client.seek(MediaSeekOptions.Builder().setPosition(target).build())
+        }
+    }
+
+    fun setPlaybackRate(rate: Double) {
+        if (rate !in CAST_PLAYBACK_RATES) {
+            reportCommandError("Select a playback speed between 1x and 2x.")
+            return
+        }
+        val client = readyMediaClient() ?: return
+        val mediaStatus = client.mediaStatus
+        if (mediaStatus?.isMediaCommandSupported(MediaStatus.COMMAND_PLAYBACK_RATE) != true) {
+            reportCommandError("This receiver doesn't support playback speed controls.")
+            return
+        }
+        if (isPlaybackRateConfirmed(mediaStatus.playbackRate, rate)) {
+            _playbackState.value = _playbackState.value.copy(
+                playbackRate = mediaStatus.playbackRate,
+                pendingPlaybackRate = null,
+                commandError = null,
+            )
+            return
+        }
+
+        val requestId = ++playbackRateRequestId
+        playbackRateTimeout?.let(mainHandler::removeCallbacks)
+        _playbackState.value = _playbackState.value.copy(
+            pendingPlaybackRate = rate,
+            commandError = null,
+        )
+        try {
+            client.setPlaybackRate(rate).setResultCallback { result ->
+                if (closed || requestId != playbackRateRequestId || remoteMediaClient !== client) {
+                    return@setResultCallback
+                }
+                if (!result.status.isSuccess) {
+                    failPlaybackRateRequest(
+                        requestId,
+                        "The receiver couldn't apply that playback speed. The previous speed is unchanged.",
+                    )
+                } else {
+                    updatePlaybackState(client)
+                    if (_playbackState.value.pendingPlaybackRate == rate) {
+                        verifyPlaybackRateLater(requestId, client, rate)
+                    }
+                }
+            }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to request the selected playback speed", exception)
+            failPlaybackRateRequest(
+                requestId,
+                "The receiver couldn't apply that playback speed. The previous speed is unchanged.",
+            )
+        }
+    }
+
+    fun disconnectFromCast() {
+        try {
+            sessionManager?.endCurrentSession(true)
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to disconnect from the Cast receiver", exception)
+            reportCommandError("Couldn't disconnect from the Cast device. Please try again.")
+        }
     }
 
     fun setupCastButton(button: MediaRouteButton) {
@@ -442,13 +560,42 @@ class CastManager(context: Context) {
         if (client == null) return
         remoteMediaClient = client
         client.registerCallback(remoteMediaCallback)
+        registerProgressListener()
         updatePlaybackState(client)
     }
 
     private fun detachRemoteMediaClient() {
         mediaRequestId++
-        remoteMediaClient?.unregisterCallback(remoteMediaCallback)
+        playbackRateRequestId++
+        playbackRateTimeout?.let(mainHandler::removeCallbacks)
+        playbackRateTimeout = null
+        remoteMediaClient?.let { client ->
+            client.unregisterCallback(remoteMediaCallback)
+        }
+        unregisterProgressListener()
         remoteMediaClient = null
+    }
+
+    private fun registerProgressListener() {
+        if (!hostStarted || progressListenerRegistered || closed) return
+        val client = remoteMediaClient ?: return
+        try {
+            client.addProgressListener(progressListener, PROGRESS_UPDATE_INTERVAL_MILLIS)
+            progressListenerRegistered = true
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to register Cast playback progress updates", exception)
+        }
+    }
+
+    private fun unregisterProgressListener() {
+        if (!progressListenerRegistered) return
+        try {
+            remoteMediaClient?.removeProgressListener(progressListener)
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to remove Cast playback progress updates", exception)
+        } finally {
+            progressListenerRegistered = false
+        }
     }
 
     private fun updatePlaybackState(client: RemoteMediaClient) {
@@ -460,13 +607,142 @@ class CastManager(context: Context) {
         ) {
             return
         }
-        _playbackState.value = _playbackState.value.copy(
-            status = status,
+        val current = _playbackState.value
+        val reportedRate = mediaStatus.playbackRate
+        val pendingRate = current.pendingPlaybackRate
+        val rateConfirmed = pendingRate != null &&
+            isPlaybackRateConfirmed(reportedRate, pendingRate)
+        if (rateConfirmed) {
+            playbackRateTimeout?.let(mainHandler::removeCallbacks)
+            playbackRateTimeout = null
+        }
+        val title = mediaStatus.mediaInfo?.metadata
+            ?.getString(MediaMetadata.KEY_TITLE)
+            ?.takeIf(String::isNotBlank)
+        val next = reducePlaybackSnapshot(
+            previous = current,
+            playerState = mediaStatus.playerState,
+            idleReason = mediaStatus.idleReason,
+            positionMillis = client.approximateStreamPosition,
+            durationMillis = client.streamDuration,
+            playbackRate = reportedRate,
+            isSeekable = mediaStatus.isMediaCommandSupported(MediaStatus.COMMAND_SEEK),
+        )
+        _playbackState.value = next.copy(
+            videoName = title ?: current.videoName,
             error = if (status == CastPlaybackStatus.ERROR) {
                 UNSUPPORTED_MEDIA_MESSAGE
             } else {
-                null
-            },
+                next.error
+            }
+        )
+    }
+
+    private fun seekBy(deltaMillis: Long) {
+        val client = readyMediaClient() ?: return
+        val mediaStatus = client.mediaStatus
+        if (mediaStatus?.isMediaCommandSupported(MediaStatus.COMMAND_SEEK) != true) {
+            reportCommandError("The receiver doesn't support seeking in this video.")
+            return
+        }
+        val target = seekTarget(
+            currentPositionMillis = client.approximateStreamPosition,
+            deltaMillis = deltaMillis,
+            durationMillis = client.streamDuration.takeIf { it > 0L } ?: 0L,
+        )
+        runMediaCommand("seek", client) {
+            client.seek(MediaSeekOptions.Builder().setPosition(target).build())
+        }
+    }
+
+    private fun readyMediaClient(): RemoteMediaClient? {
+        val client = remoteMediaClient
+        if (client == null || !hasConnectedSession()) {
+            reportCommandError("Connect to a Cast device to control playback.")
+            return null
+        }
+        if (!client.hasMediaSession() || client.mediaStatus == null) {
+            reportCommandError("The receiver isn't ready for playback controls yet.")
+            return null
+        }
+        return client
+    }
+
+    private fun runMediaCommand(
+        name: String,
+        client: RemoteMediaClient,
+        command: () -> PendingResult<RemoteMediaClient.MediaChannelResult>,
+    ) {
+        _playbackState.value = _playbackState.value.copy(
+            isCommandInProgress = true,
+            commandError = null,
+        )
+        try {
+            command().setResultCallback { result ->
+                if (closed || remoteMediaClient !== client) return@setResultCallback
+                if (result.status.isSuccess) {
+                    updatePlaybackState(client)
+                    _playbackState.value = _playbackState.value.copy(
+                        isCommandInProgress = false,
+                        commandError = null,
+                    )
+                } else {
+                    Log.w(TAG, "Cast $name command failed: ${result.status.statusCode}")
+                    reportCommandError("The receiver couldn't complete that $name command.")
+                }
+            }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to send Cast $name command", exception)
+            reportCommandError("The receiver couldn't complete that $name command.")
+        }
+    }
+
+    private fun verifyPlaybackRateLater(
+        requestId: Int,
+        client: RemoteMediaClient,
+        requestedRate: Double,
+    ) {
+        val timeout = Runnable {
+            if (closed || requestId != playbackRateRequestId ||
+                remoteMediaClient !== client ||
+                _playbackState.value.pendingPlaybackRate != requestedRate
+            ) {
+                return@Runnable
+            }
+            try {
+                client.requestStatus()
+            } catch (exception: RuntimeException) {
+                Log.w(TAG, "Unable to verify the receiver playback speed", exception)
+            }
+            val confirmationTimeout = Runnable {
+                if (_playbackState.value.pendingPlaybackRate == requestedRate) {
+                    failPlaybackRateRequest(
+                        requestId,
+                        "The receiver doesn't support that speed. The previous speed is unchanged.",
+                    )
+                }
+            }
+            playbackRateTimeout = confirmationTimeout
+            mainHandler.postDelayed(confirmationTimeout, RATE_CONFIRMATION_TIMEOUT_MILLIS)
+        }
+        playbackRateTimeout = timeout
+        mainHandler.postDelayed(timeout, RATE_STATUS_REQUEST_DELAY_MILLIS)
+    }
+
+    private fun failPlaybackRateRequest(requestId: Int, message: String) {
+        if (requestId != playbackRateRequestId) return
+        playbackRateTimeout?.let(mainHandler::removeCallbacks)
+        playbackRateTimeout = null
+        _playbackState.value = _playbackState.value.copy(
+            pendingPlaybackRate = null,
+            commandError = message,
+        )
+    }
+
+    private fun reportCommandError(message: String) {
+        _playbackState.value = _playbackState.value.copy(
+            isCommandInProgress = false,
+            commandError = message,
         )
     }
 
@@ -508,6 +784,10 @@ class CastManager(context: Context) {
             "Google Cast isn't available. Check that Google Play services is installed and updated."
         const val UNSUPPORTED_MEDIA_MESSAGE =
             "The TV couldn't load this video. Its format or codec may not be supported."
+        const val SEEK_INTERVAL_MILLIS = 10_000L
+        const val PROGRESS_UPDATE_INTERVAL_MILLIS = 1_000L
+        const val RATE_STATUS_REQUEST_DELAY_MILLIS = 500L
+        const val RATE_CONFIRMATION_TIMEOUT_MILLIS = 1_500L
         val ACTIVE_SESSION_STATUSES = setOf(
             CastConnectionStatus.CONNECTING,
             CastConnectionStatus.CONNECTED,

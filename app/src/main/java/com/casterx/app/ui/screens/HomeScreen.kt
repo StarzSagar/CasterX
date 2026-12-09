@@ -86,13 +86,28 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
     ) { contentPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(contentPadding)
-                .padding(horizontal = 24.dp, vertical = 20.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        if (uiState.showRemoteControls) {
+            RemoteControlScreen(
+                playbackState = viewModel.playbackState,
+                deviceName = uiState.castState.deviceName,
+                connectionStatus = uiState.castState.status,
+                onBack = viewModel::returnToHome,
+                onPlayPause = viewModel::toggleRemotePlayback,
+                onSeekBackward = viewModel::seekBackward,
+                onSeekForward = viewModel::seekForward,
+                onSeekTo = viewModel::seekTo,
+                onPlaybackRateSelected = viewModel::setPlaybackRate,
+                onDisconnect = viewModel::disconnectFromCast,
+                modifier = Modifier.padding(contentPadding),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding)
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
             Header(
                 castState = uiState.castState,
                 onSetupCastButton = viewModel::setupCastButton,
@@ -170,6 +185,7 @@ fun HomeScreen(viewModel: HomeViewModel, modifier: Modifier = Modifier) {
                     }
                 },
             )
+            }
         }
     }
 }
